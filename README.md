@@ -263,8 +263,9 @@ account's leverage applies up to it), spread and overnight swap.
   the end of October) or doesn't carry a market, prices come from Yahoo Finance's public chart data instead
   (`app/yahoo.py`, no key): hourly bars for the last two years, daily bars before that and minute bars for the
   last week. Commodities and indices come from futures or the cash index, so their level can differ slightly
-  from Dukascopy's CFDs, and cents are converted to dollars. While Dukascopy refuses everything, markets go
-  straight to the backup and Dukascopy is tried again every 10 minutes; its bars replace the backup's once it
+  from Dukascopy's CFDs, and cents are converted to dollars. A market the backup serves tries Dukascopy once per file without waiting out its pauses and
+  switches at the first refusal; after any refusal in the last half hour, markets go straight to the backup and
+  each tries Dukascopy again every 10 minutes; its bars replace the backup's once it
   answers. Yahoo's endpoint is unofficial and its terms restrict commercial use: set `BACKUP_SOURCE=` (empty)
   to turn it off. Gas oil, sugar and the China A50 have no close match there.
 - Live quotes come from Finnhub's free websocket with the same `FINNHUB_API_KEY`: OANDA prices for

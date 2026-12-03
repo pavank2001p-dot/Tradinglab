@@ -225,3 +225,40 @@ def test_backup_off_keeps_the_main_feeds_error(client, monkeypatch):
     monkeypatch.setattr(ingest, "update", lambda s, i: (_ for _ in ()).throw(ingest.FeedError("down")))
     with pytest.raises(ingest.FeedError):
         ingest.fetch_market("dukascopy", XLE)
+
+
+def test_flaky_main_feed_switches_fast_and_never_hides_backed_markets(client, monkeypatch):
+    from app import yahoo
+    monkeypatch.setattr(ingest.config, "BACKUP_SOURCE", "yahoo")
+    monkeypatch.setattr(ingest.config, "PRICE_SOURCE", "dukascopy")
+    monkeypatch.setattr(ingest, "_feed_strikes", 0)
+    monkeypatch.setattr(ingest, "_feed_last_push", -1e9)
+    monkeypatch.setattr(ingest, "_feed_pause", time.monotonic() + 999)  # a long pause in force
+    monkeypatch.setattr(ingest, "_main_tried", {})
+    monkeypatch.setattr(ingest, "_feed_next", 0.0)
+    sleeps, used = [], []
+    monkeypatch.setattr(ingest.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(yahoo, "update", lambda inst: used.append(inst.symbol) or 3)
+    c = FakeClient([503] * 10)
+    monkeypatch.setattr(ingest.httpx, "Client", lambda *a, **k: _Ctx(c))
+    # A market the backup serves: one try at the main feed, not waiting out the pause, then the backup.
+    assert ingest.fetch_market("dukascopy", XLE) == 3 and used == ["XLEUSUSD"]
+    assert c.calls == 1 and not any(s > 5 for s in sleeps)
+    # The feed refused recently: within FEED_DOWN_RETRY the market goes straight to the backup.
+    assert ingest._feed_down()
+    ingest.fetch_market("dukascopy", XLE)
+    assert used == ["XLEUSUSD"] * 2 and c.calls == 1
+    # A "not carried" mark doesn't hide a market the backup serves.
+    ingest.mark_unavailable(XLE)
+    assert not ingest.is_unavailable(XLE) and "XLEUSUSD" not in ingest.unavailable_symbols()
+
+
+class _Ctx:
+    def __init__(self, c):
+        self.c = c
+
+    def __enter__(self):
+        return self.c
+
+    def __exit__(self, *a):
+        return False
