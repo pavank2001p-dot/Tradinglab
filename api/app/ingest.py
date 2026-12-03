@@ -116,6 +116,9 @@ _feed_gate = threading.BoundedSemaphore(max(1, config.FEED_CONCURRENCY))
 _feed_lock = threading.Lock()
 _feed_next = 0.0     # monotonic time the next request may start
 _feed_pause = 0.0    # monotonic time the feed's push-back ends
+_feed_last_push = -1e9  # monotonic time of the latest push-back
+_quick = threading.local()  # quick.on: one try, no waiting out pauses (a market the backup can serve)
+FEED_FLAKY_WINDOW = 1800  # a push-back in the last half hour counts the feed as unreliable (see _feed_down)
 _feed_strikes = 0    # push-backs in a row, for the growing pause
 _feed_last: dict[str, str] = {}  # the latest push-back: when, why and for which file (for /prices/health)
 _feed_last_ok = ""   # when the feed last served a file
@@ -125,8 +128,9 @@ ATTEMPTS = 6
 def _wait_turn() -> None:
     global _feed_next
     with _feed_lock:
-        start = max(time.monotonic(), _feed_next, _feed_pause)
-        _feed_next = start + config.FEED_MIN_GAP
+        slot = max(time.monotonic(), _feed_next)  # the gap between requests, kept apart from the pause
+        _feed_next = slot + config.FEED_MIN_GAP
+        start = slot if getattr(_quick, "on", False) else max(slot, _feed_pause)
     delay = start - time.monotonic()
     if delay > 0:
         time.sleep(delay)
@@ -134,9 +138,10 @@ def _wait_turn() -> None:
 
 def _push_back(retry_after: str | None, why: str = "", url: str = "", body: str = "") -> float:
     """The feed pushed back: pause every download, longer each time in a row (up to 2 minutes)."""
-    global _feed_pause, _feed_strikes
+    global _feed_pause, _feed_strikes, _feed_last_push
     with _feed_lock:
         _feed_strikes += 1
+        _feed_last_push = time.monotonic()
         _feed_last.update(at=datetime.now(UTC).isoformat(timespec="seconds"), why=why, url=url,
                           body=" ".join(body.split())[:200])
         pause = min(120.0, 2.0 * 2 ** (_feed_strikes - 1)) * random.uniform(0.8, 1.2)
@@ -155,7 +160,7 @@ def _feed_ok() -> None:
 def _get(client: httpx.Client, url: str) -> bytes | None:
     """Fetch and decompress one .bi5 file. None when the file does not exist yet."""
     why = ""
-    for _ in range(ATTEMPTS):
+    for _ in range(1 if getattr(_quick, "on", False) else ATTEMPTS):
         _wait_turn()
         try:
             with _feed_gate:
@@ -671,20 +676,37 @@ _main_tried: dict[str, float] = {}
 
 
 def _feed_down() -> bool:
-    return _feed_strikes >= 3
+    """The main feed is refusing downloads, or has refused one in the last FEED_FLAKY_WINDOW seconds. On this
+    server it has answered most downloads with 503 for weeks while serving a few, and waiting out each refusal
+    made one update round take hours."""
+    return _feed_strikes >= 3 or time.monotonic() - _feed_last_push < FEED_FLAKY_WINDOW
+
+
+def has_backup(inst: Instrument, source: str = "dukascopy") -> bool:
+    from . import yahoo
+    return source == "dukascopy" and yahoo.enabled() and yahoo.symbol(inst) is not None
 
 
 def fetch_market(source: str, inst: Instrument) -> int:
     """Bring one market up to date: from the main feed, or from the backup source (app.yahoo) when the main
-    feed refuses downloads or doesn't carry the market. While the main feed is refusing everything, each
-    market goes straight to the backup and tries the main feed again every FEED_DOWN_RETRY seconds."""
+    feed refuses a download or doesn't carry the market.
+
+    A market the backup can serve tries the main feed quickly (one try per file, without waiting out the
+    feed's pauses) and switches to the backup at the first refusal. While the main feed is unreliable
+    (_feed_down) such a market goes straight to the backup, trying the main feed again every
+    FEED_DOWN_RETRY seconds."""
     from . import yahoo
-    backup = source == "dukascopy" and yahoo.enabled() and yahoo.symbol(inst) is not None
-    if backup and _feed_down() and time.time() - _main_tried.get(inst.symbol, 0) < FEED_DOWN_RETRY:
+    backup = has_backup(inst, source)
+
+    def from_backup() -> int:
         n = yahoo.update(inst)
         _refreshed[inst.symbol] = time.time()
         return n
+
+    if backup and _feed_down() and time.time() - _main_tried.get(inst.symbol, 0) < FEED_DOWN_RETRY:
+        return from_backup()
     _main_tried[inst.symbol] = time.time()
+    _quick.on = backup
     try:
         return update(source, inst)
     except (FeedError, NotCarried) as e:
@@ -692,12 +714,12 @@ def fetch_market(source: str, inst: Instrument) -> int:
             raise
         log.warning("%s: main feed failed (%s); using the backup source", inst.symbol, e)
         try:
-            n = yahoo.update(inst)
+            return from_backup()
         except Exception as e2:  # noqa: BLE001 - report the main feed's failure, with the backup's
             log.warning("%s: backup source failed too: %s", inst.symbol, e2)
             raise e
-        _refreshed[inst.symbol] = time.time()
-        return n
+    finally:
+        _quick.on = False
 
 
 def _update_one(source: str, inst: Instrument) -> int:
@@ -823,6 +845,8 @@ def _touch(inst: Instrument) -> None:
 
 def is_unavailable(inst: Instrument) -> bool:
     """Marked as missing from the feed within the last week (it is checked again after that)."""
+    if has_backup(inst, config.PRICE_SOURCE):  # the backup source serves it
+        return False
     when = db.get_meta(f"unavailable:{inst.symbol}")
     return bool(when) and datetime.fromisoformat(when) > datetime.now(UTC) - timedelta(days=UNAVAILABLE_RETRY_DAYS)
 
@@ -832,7 +856,8 @@ def unavailable_symbols() -> set[str]:
     with db.conn() as c:
         rows = c.execute("SELECT substr(key, 13) AS s FROM meta WHERE key LIKE 'unavailable:%%' AND updated_at >= %s",
                          (since,)).fetchall()
-    return {r["s"] for r in rows}
+    from .instruments import BY_SYMBOL
+    return {r["s"] for r in rows if not (r["s"] in BY_SYMBOL and has_backup(BY_SYMBOL[r["s"]], config.PRICE_SOURCE))}
 
 
 def has_prices(inst: Instrument) -> bool:
