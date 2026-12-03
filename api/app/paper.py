@@ -83,26 +83,31 @@ def current_price(symbol: str = GOLD.symbol, realistic: bool = True) -> dict | N
     if snap["price"] and snap["age_seconds"] is not None and snap["age_seconds"] <= LIVE_AGE:
         t, bid, source = snap["t"], snap["price"], "live"
     else:
+        # The newest close of the minute and hourly bars: a source can keep hourly bars current while
+        # its minute bars lag (or stop), and an old minute bar must not hide a fresh hourly one.
+        best = None
         with db.conn() as c:
-            row = None
             for tf, step in (("1m", 60), ("1h", 3600)):
                 row = c.execute("SELECT ts, close FROM candles WHERE symbol = %s AND tf = %s ORDER BY ts DESC LIMIT 1",
                                 (inst.symbol, tf)).fetchone()
-                if row:
-                    break
-        if not row:
+                # A bar's close is the price at the end of the bar.
+                if row and (best is None or row["ts"].timestamp() + step > best[0]):
+                    best = (row["ts"].timestamp() + step, row["close"])
+        if not best:
             return None
-        # A bar's close is the price at the end of the bar.
-        t, bid, source = min(row["ts"].timestamp() + step, time.time()), row["close"], "bars"
+        t, bid, source = min(best[0], time.time()), best[1], "bars"
     age = max(time.time() - t, 0)
-    # Feeds simply stop when forex-hours markets close, so a fresh price is enough there. US stocks
-    # keep their last bar for hours after the 16:00 close, so their session times are checked too.
-    in_hours = not inst.session_hours or inst.is_open(datetime.now(timezone.utc))
     now = datetime.now(timezone.utc)
+    in_hours = inst.is_open(now)
+    stale = age > MAX_PRICE_AGE
+    # Feeds simply stop when forex-hours markets close, so a fresh price is enough to trade there. US stocks
+    # keep their last bar for hours after the 16:00 close, so their session times are checked too. A market
+    # inside its hours with only an old price is "stale": open, but market orders wait for a fresh price.
+    tradable = not stale and (in_hours or not inst.session_hours)
     cond = fills.now() if realistic else fills.Conditions(on=False)
     spread = cond.spread(inst, now)
     return {"symbol": inst.symbol, "bid": inst.round(bid), "ask": inst.round(bid + spread), "t": t,
-            "age_seconds": round(age), "open": age <= MAX_PRICE_AGE and in_hours, "in_hours": in_hours,
+            "age_seconds": round(age), "open": tradable, "in_hours": in_hours, "stale": stale,
             "source": source, "spread": inst.round(spread), "wide": cond.why(inst, now)}
 
 
@@ -535,14 +540,24 @@ def _check_trigger(side: str, kind: str, at: float, price: dict) -> None:
                                  f"{'ask' if side == 'long' else 'bid'} of {ref:,.{_dp(ref)}f}")
 
 
+def _ago(seconds: float) -> str:
+    m = int(seconds // 60)
+    if m < 120:
+        return f"{m} minutes"
+    h = round(m / 60)
+    return f"{h} hours" if h < 48 else f"{round(h / 24)} days"
+
+
 def _need_price(price: dict | None, inst: ins.Instrument = GOLD) -> dict:
     name = inst.name if inst.asset_class in ("stocks", "indices", "crypto") else inst.name.lower()
     if not price:
         raise HTTPException(409, f"No {name} price is available yet")
     if not price["open"]:
-        why = (f"{inst.name} trades {inst.hours_text()}" if not price.get("in_hours", True)
-               else "there have been no new prices for a while")
-        raise HTTPException(409, f"The {name} market looks closed right now ({why}). "
+        if not price.get("in_hours", True):
+            raise HTTPException(409, f"The {name} market is closed right now ({inst.name} trades {inst.hours_text()}). "
+                                     "You can still place limit and stop orders.")
+        raise HTTPException(409, f"The {name} market is open, but its latest price is {_ago(price['age_seconds'])} old, "
+                                 "so market orders wait for a fresh one (a holiday can also pause prices). "
                                  "You can still place limit and stop orders.")
     return price
 
