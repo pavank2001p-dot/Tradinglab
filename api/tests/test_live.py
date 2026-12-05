@@ -82,3 +82,12 @@ def test_other_markets_keep_fewer_minute_bars(client, monkeypatch):
     ingest.load_fine("dukascopy", other)
     assert 59 <= (datetime.now(UTC) - starts[ingest.GOLD.symbol]).days <= 60
     assert 13 <= (datetime.now(UTC) - starts[other.symbol]).days <= 14
+
+
+def test_live_endpoint_says_whether_the_market_is_in_hours(client, monkeypatch):
+    from app import instruments as ins
+    monkeypatch.setattr(ins.Instrument, "is_open", lambda self, at: False)
+    assert client.get("/prices/live").json()["open"] is False
+    monkeypatch.setattr(ins.Instrument, "is_open", lambda self, at: True)
+    body = client.get("/prices/live?symbol=BTCUSD").json()
+    assert body["open"] is True

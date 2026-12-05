@@ -4,7 +4,9 @@ export type Timeframe = "1h" | "1d";
 /** Backtest candles: 5- and 15-minute candles are built from minute bars, kept for months on the day-trading markets. */
 export type BacktestTf = "5m" | "15m" | Timeframe;
 export type ChartTf = "1s" | "5s" | "15s" | "30s" | "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d" | "1w" | "1mo";
-export type LiveQuote = { price: number | null; t: number | null; age_seconds: number | null; connected: boolean; configured: boolean };
+export type LiveQuote = { price: number | null; t: number | null; age_seconds: number | null; connected: boolean; configured: boolean;
+  /** Inside the market's trading hours right now. */
+  open?: boolean };
 export type Summary = {
   symbol: string;
   price: number | null;
@@ -378,7 +380,9 @@ export type Scenario = {
 };
 
 export type PaperPrice = {
-  symbol?: string; bid: number; ask: number; t: number; age_seconds: number; open: boolean; in_hours?: boolean; source: "live" | "bars";
+  symbol?: string; bid: number; ask: number; t: number; age_seconds: number; open: boolean; in_hours?: boolean;
+  /** Inside its hours, but the newest price is too old to trade on. */
+  stale?: boolean; source: "live" | "bars";
   /** The spread right now, and why it is wider than usual, if it is. */
   spread?: number; wide?: "news" | "rollover" | null;
 };

@@ -193,6 +193,6 @@ def live(symbol: str = config.SYMBOL):
     except KeyError:
         raise HTTPException(404, f"Unknown market {symbol}")
     f = feed_of(inst.symbol)
-    if f is None:
-        return {"price": None, "t": None, "age_seconds": None, "connected": False, "configured": False}
-    return f.snapshot()
+    snap = f.snapshot() if f else {"price": None, "t": None, "age_seconds": None, "connected": False, "configured": False}
+    # Whether the market is inside its trading hours now, so a quiet live feed isn't shown as a closed market.
+    return {**snap, "open": inst.is_open(datetime.now(timezone.utc))}
