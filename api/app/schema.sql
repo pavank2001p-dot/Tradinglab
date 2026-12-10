@@ -25,6 +25,14 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
 );
 CREATE INDEX IF NOT EXISTS auth_tokens_user_idx ON auth_tokens (user_id, purpose, created_at DESC);
 
+-- Recent sign-in, sign-up and reset attempts, for the limits in app/ratelimit.py. Rows older than a day are cleared.
+CREATE TABLE IF NOT EXISTS auth_attempts (
+    key TEXT        NOT NULL,
+    at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS auth_attempts_key_idx ON auth_attempts (key, at DESC);
+CREATE INDEX IF NOT EXISTS auth_attempts_at_idx ON auth_attempts (at);
+
 -- One row per bar. tf is '1s', '1m', '1h' or '1d'; ts is the bar's open time in UTC.
 CREATE TABLE IF NOT EXISTS candles (
     symbol TEXT             NOT NULL,
