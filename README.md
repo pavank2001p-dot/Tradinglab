@@ -24,7 +24,11 @@ api/   FastAPI + Postgres (Railway). Auth, price data, and later backtests, news
   confirmation, password reset by email link and Google sign-in. Links are single-use and stored only as a
   SHA-256 hash; confirm links last `VERIFY_TOKEN_HOURS` (48), reset links `RESET_TOKEN_MINUTES` (60), and each
   kind is sent at most once a minute per account. A reset ends every other session. "Forgot password" answers
-  the same whether or not the account exists. Google sign-in (OpenID Connect code flow with PKCE) links to an
+  the same whether or not the account exists. Sign-in is limited (`api/app/ratelimit.py`): after
+  `LOGIN_FAILS_PER_EMAIL` (10) wrong passwords for one account, or `LOGIN_FAILS_PER_IP` (50) from one address, within
+  `LOGIN_WINDOW_MINUTES` (15), further tries get "try again in N minutes"; a good sign-in clears the account's count.
+  Sign-ups (`SIGNUPS_PER_IP_HOUR`, 10) and reset requests (`RESETS_PER_IP_HOUR`, 20) are capped per address per hour.
+  The website's middleware passes the visitor's address to the API as `X-GL-Client-IP`. Google sign-in (OpenID Connect code flow with PKCE) links to an
   existing account with the same Google-confirmed email; if that account's email was never confirmed, its
   password is removed so whoever registered it first can't get back in. Unconfirmed accounts aren't locked out
   of anything; the account page asks them to confirm. Email goes through `EMAIL_PROVIDER`: `resend`

@@ -8,11 +8,12 @@ import bcrypt
 import httpx
 import jwt
 import psycopg
-from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 
 from . import config, db, mailer
+from . import ratelimit as rl
 
 COOKIE = "gl_session"
 OAUTH_COOKIE = "gl_oauth"
@@ -167,8 +168,13 @@ def auth_config():
 
 
 @router.post("/signup", response_model=UserOut, status_code=201)
-def signup(body: SignupIn, resp: Response, bg: BackgroundTasks):
+def signup(body: SignupIn, request: Request, resp: Response, bg: BackgroundTasks):
     email = body.email.lower()
+    ip_key = f"signup-ip:{rl.client_ip(request)}"
+    with db.conn() as c:
+        rl.check(c, [(ip_key, config.SIGNUPS_PER_IP_HOUR, timedelta(hours=1),
+                      "Too many new accounts from this network. Please try again in {wait}.")])
+        rl.record(c, ip_key)
     try:
         with db.conn() as c:
             row = c.execute(
@@ -183,16 +189,29 @@ def signup(body: SignupIn, resp: Response, bg: BackgroundTasks):
 
 
 @router.post("/login", response_model=UserOut)
-def login(body: LoginIn, resp: Response):
+def login(body: LoginIn, request: Request, resp: Response):
+    email = body.email.lower()
+    email_key, ip_key = f"login-email:{email}", f"login-ip:{rl.client_ip(request)}"
     with db.conn() as c:
-        row = c.execute(
-            f"SELECT {_USER_COLS}, password_hash FROM users WHERE email = %s", (body.email.lower(),)
-        ).fetchone()
-    if row and row["password_hash"] is None:
+        # Checked before the password, so a locked account doesn't confirm a right guess either.
+        rl.check(c, [
+            (email_key, config.LOGIN_FAILS_PER_EMAIL, rl.login_window(),
+             "Too many wrong passwords for this account. Try again in {wait}, or reset your password."),
+            (ip_key, config.LOGIN_FAILS_PER_IP, rl.login_window(),
+             "Too many sign-in attempts from this network. Please try again in {wait}."),
+        ])
+        row = c.execute(f"SELECT {_USER_COLS}, password_hash FROM users WHERE email = %s", (email,)).fetchone()
+        google_only = row is not None and row["password_hash"] is None
+        ok = row is not None and not google_only and _check(body.password, row["password_hash"])
+        if ok:
+            rl.clear(c, email_key)
+        elif not google_only:
+            rl.record(c, email_key, ip_key)
+    if google_only:
         raise HTTPException(
             401, "This account signs in with Google. Use Continue with Google, or reset your password to add one."
         )
-    if not row or not _check(body.password, row["password_hash"]):
+    if not ok:
         raise HTTPException(401, "Wrong email or password")
     _issue(resp, row["id"], row["session_version"])
     return _out(row)
@@ -229,9 +248,14 @@ def verify_email(body: TokenIn):
 
 
 @router.post("/password/forgot", status_code=202)
-def forgot_password(body: ForgotIn, bg: BackgroundTasks):
+def forgot_password(body: ForgotIn, request: Request, bg: BackgroundTasks):
     # Same answer whether or not the account exists, so this can't be used to find out who has one.
     email = body.email.lower()
+    ip_key = f"reset-ip:{rl.client_ip(request)}"
+    with db.conn() as c:
+        rl.check(c, [(ip_key, config.RESETS_PER_IP_HOUR, timedelta(hours=1),
+                      "Too many reset requests from this network. Please try again in {wait}.")])
+        rl.record(c, ip_key)
     with db.conn() as c:
         row = c.execute("SELECT id, email, name FROM users WHERE email = %s", (email,)).fetchone()
         if row:

@@ -86,6 +86,13 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 VERIFY_TOKEN_HOURS = int(os.getenv("VERIFY_TOKEN_HOURS", "48"))
 RESET_TOKEN_MINUTES = int(os.getenv("RESET_TOKEN_MINUTES", "60"))
+# Sign-in limits (app/ratelimit.py). Failed sign-ins per account and per visitor address within
+# LOGIN_WINDOW_MINUTES; sign-ups and reset requests per address per hour. 0 turns a limit off.
+LOGIN_WINDOW_MINUTES = int(os.getenv("LOGIN_WINDOW_MINUTES", "15"))
+LOGIN_FAILS_PER_EMAIL = int(os.getenv("LOGIN_FAILS_PER_EMAIL", "10"))
+LOGIN_FAILS_PER_IP = int(os.getenv("LOGIN_FAILS_PER_IP", "50"))
+SIGNUPS_PER_IP_HOUR = int(os.getenv("SIGNUPS_PER_IP_HOUR", "10"))
+RESETS_PER_IP_HOUR = int(os.getenv("RESETS_PER_IP_HOUR", "20"))
 # Google sign-in stays hidden until both are set. Authorised redirect URI: {APP_URL}/api/auth/google/callback
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
