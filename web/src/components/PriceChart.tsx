@@ -470,7 +470,9 @@ export default function PriceChart({ height = 520, initialTf = "1h", tools = fal
             {live ? (
               <span className="tabular-nums">Live ${fmtPrice(quote!.price!)}</span>
             ) : (
-              <span className="text-muted">{quote.connected ? "Market closed" : "Live feed offline"}</span>
+              <span className="text-muted">
+                {quote.open === false ? "Market closed" : quote.connected ? "Open · waiting for a live price" : "Live feed offline"}
+              </span>
             )}
           </span>
         )}

@@ -358,7 +358,7 @@ export default function TradeLines({ chart, series, below, positions, orders, pr
     else if (draft.sl != null && (draft.sl - draftEntry) * dDir >= 0) problem = `The stop loss must be ${draft.side === "long" ? "below" : "above"} the entry.`;
     else if (draft.tp != null && (draft.tp - draftEntry) * dDir <= 0) problem = `The take profit must be ${draft.side === "long" ? "above" : "below"} the entry.`;
     else if (!draftKind) problem = "Move the entry off the current price, or switch to market.";
-    else if (draftKind === "market" && price && !price.open) problem = "The market looks closed. Drag the entry to a price to leave a limit or stop order instead.";
+    else if (draftKind === "market" && price && !price.open) problem = `${price.in_hours === false ? "The market is closed" : "Prices are delayed"}. Drag the entry to a price to leave a limit or stop order instead.`;
   }
   const over = riskPct != null && riskPct > riskLimit + 0.05;
 

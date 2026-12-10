@@ -103,7 +103,7 @@ function Quote({ price, market }: { price: PaperState["price"]; market: Market }
       )}
       <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${price.open ? "bg-up/15 text-up" : "bg-border text-muted"}`}>
         <span className={`h-1.5 w-1.5 rounded-full ${price.open ? "breathe bg-up" : "bg-muted"}`} />
-        {price.open ? (price.source === "live" ? "Live" : `Updated ${ago(price.age_seconds)}`) : `Market closed · last price ${ago(price.age_seconds)}`}
+        {price.open ? (price.source === "live" ? "Live" : `Updated ${ago(price.age_seconds)}`) : `${price.in_hours === false ? "Market closed" : "Prices delayed"} · last price ${ago(price.age_seconds)}`}
       </span>
     </div>
   );
@@ -512,8 +512,10 @@ function Ticket({ state, market, profile, onPlaced, busy, setBusy }: {
       {error && <p className="text-sm text-down">{error}</p>}
       {closedForMarket && (
         <p className="text-xs text-muted">
-          {q?.in_hours === false ? `${market.name} trades ${market.hours}. ` : "The market looks closed. "}
-          Market orders are paused until it opens; limit and stop orders still work.
+          {q?.in_hours === false
+            ? `${market.name} trades ${market.hours}. Market orders are paused until it opens; `
+            : `${market.name} is open, but its last price came in ${ago(q!.age_seconds)}. Market orders wait for a fresh price; `}
+          limit and stop orders still work.
         </p>
       )}
       {review ? (

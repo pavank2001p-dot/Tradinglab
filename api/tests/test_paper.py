@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import db, paper
+from app.instruments import Instrument as GOLD_HOURS
 from app.live import feed
 
 
@@ -248,3 +249,33 @@ def test_extreme_balances_trade_cleanly(client, balance, leverage, units):
     # More than the margin allows is refused with a reason, not an error.
     r = client.post("/paper/orders", json={"side": "long", "units": units * 10_000})
     assert r.status_code in (409, 422) and r.json()["detail"]
+
+
+def test_fresh_hourly_bar_wins_over_old_minute_bar(client, monkeypatch):
+    """A backup source can keep hourly bars current while minute bars stop; the old minute bar must not make
+    an open market look closed."""
+    monkeypatch.setattr(GOLD_HOURS, "is_open", lambda self, at: True)
+    bar(-60 * 24 * 3, 1900, 1901, 1899, 1900)  # minute bar three days old
+    bar(-90, 2000, 2001, 1999, 2000, tf="1h")  # hourly bar that ended half an hour ago
+    p = paper.current_price()
+    assert p["bid"] == 2000 and p["open"] and p["in_hours"] and not p["stale"]
+
+
+def test_stale_price_in_hours_is_delayed_not_closed(client, monkeypatch):
+    monkeypatch.setattr(GOLD_HOURS, "is_open", lambda self, at: True)
+    signup(client)
+    bar(-60 * 10, 2000, 2001, 1999, 2000)  # ten hours old
+    p = client.get("/paper").json()["price"]
+    assert p["open"] is False and p["in_hours"] is True and p["stale"] is True
+    r = client.post("/paper/orders", json={"side": "long", "units": 1})
+    assert r.status_code == 409 and "is open, but its latest price is 10 hours old" in r.json()["detail"]
+
+
+def test_outside_hours_is_closed(client, monkeypatch):
+    monkeypatch.setattr(GOLD_HOURS, "is_open", lambda self, at: False)
+    signup(client)
+    bar(-60 * 10, 2000, 2001, 1999, 2000)
+    p = client.get("/paper").json()["price"]
+    assert p["open"] is False and p["in_hours"] is False
+    r = client.post("/paper/orders", json={"side": "long", "units": 1})
+    assert r.status_code == 409 and "is closed right now" in r.json()["detail"]
